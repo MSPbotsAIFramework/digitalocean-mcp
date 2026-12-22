@@ -106,7 +106,8 @@ def test_generated_tools_not_registered_without_grant_gate():
     names = _names(build_fastmcp())
     assert not any(o["name"] in names for o in OPS)
     names2 = _names(build_fastmcp(check_grant=lambda n: False))
-    assert all(o["name"] in names2 for o in OPS)
+    assert all(o["name"] in names2 for o in OPS if o["cls"] == "read")  # only plain reads are registered (SERVED)
+    assert not any(o["name"] in names2 for o in OPS if o["cls"] != "read")
 
 
 def test_other_hosts_routed_by_path():
