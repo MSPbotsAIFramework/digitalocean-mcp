@@ -102,7 +102,16 @@ SERVICE_INSTRUCTIONS = (
 )
 
 
-def build_fastmcp() -> FastMCP:
+def _generated_client():
+    """Request-scoped client for the spec-generated tools; None when the request carries no token."""
+    from digitalocean_mcp.generated_client import GeneratedClient
+    from digitalocean_mcp.middleware import get_api_token
+
+    token = get_api_token()
+    return GeneratedClient(token) if token else None
+
+
+def build_fastmcp(check_grant=None) -> FastMCP:
     mcp = FastMCP(
         "digitalocean-mcp",
         instructions=SERVICE_INSTRUCTIONS,
@@ -122,6 +131,11 @@ def build_fastmcp() -> FastMCP:
     networking_firewalls.register(mcp)
     networking_dns.register(mcp)
     networking_load_balancers.register(mcp)
+    # Spec-generated tools (all of the public API v2): not registered at all unless a check_grant
+    # callable is supplied (default off); every one of them requires an explicit grant.
+    from digitalocean_mcp.tools import generated
+
+    generated.register(mcp, _generated_client, check_grant=check_grant)
     return mcp
 
 
@@ -130,9 +144,9 @@ async def health(_: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
 
-def build_app(settings: Settings | None = None) -> Starlette:
+def build_app(settings: Settings | None = None, check_grant=None) -> Starlette:
     settings = settings or get_settings()
-    mcp = build_fastmcp()
+    mcp = build_fastmcp(check_grant)
     # FastMCP's streamable_http_app() already registers the "/mcp" route
     # itself, so it is mounted at "/" here — mounting it under "/mcp" again
     # would make the real endpoint "/mcp/mcp".
