@@ -2408,7 +2408,7 @@ OPS = [{'name': 'digitalocean_actor_limits_get',
  {'name': 'digitalocean_harness_list_image_messages',
   'method': 'GET',
   'path': '/v2/harness-runtime/image-messages',
-  'cls': 'read',
+  'cls': 'restricted_read',
   'summary': "List sandbox-image notices for the team. Returns the caller's sessions and checkpoints whose sandbox image carries a live "
              'notice. Pass `session_name` or `checkpoint_name` to look up one resource; those two parameters cannot be set together, and '
              '`page_size` / `page_token` are ignored when either is set. Without a name, the list is keyset-paginated. `type` filters the '
