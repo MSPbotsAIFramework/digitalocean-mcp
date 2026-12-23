@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, TypeVar
@@ -157,6 +158,20 @@ def _redact_args(kwargs: Mapping[str, Any]) -> dict[str, Any]:
     return redacted
 
 
+_WRITE_WORDS = re.compile(
+    r"(^|_)(create|update|delete|remove|restart|cancel|rollback|revert|upgrade|manage|generate|recycle|replace|add|set|run|apply|attach|detach|commit)(_|$)"
+)
+UNKNOWN_OUTCOME = (
+    "Unexpected error after the request may have been sent: the change may already have been carried out. "
+    "Check in DigitalOcean first; do not repeat it before that."
+)
+
+
+def _is_write_tool(name: str) -> bool:
+    """Hand-written tools that can change data (by name); anything unexpected in them leaves the outcome unknown."""
+    return bool(_WRITE_WORDS.search(name))
+
+
 def tool_guard(fn: F) -> F:
     """Wrap a tool body so it always returns a string, never raises.
 
@@ -193,6 +208,8 @@ def tool_guard(fn: F) -> F:
                 error_code="upstream_error",
                 duration_ms=elapsed_ms(started),
             )
+            if _is_write_tool(tool_name):  # the change may have been made: never retryable, and no detail that could carry a secret
+                return build_error("upstream_error", UNKNOWN_OUTCOME, False)
             return build_error("upstream_error", f"Unexpected error: {exc}")
         else:
             log_event(

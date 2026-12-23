@@ -2,14 +2,18 @@
 
 Returns only the response body. One request-scoped instance per tool call, built from the caller's own
 token; nothing is cached across tenants. Retry policy: HTTP 429 is retried for every method (the request
-was not processed); 5xx and network errors are retried for GET only, never for writes. Non-JSON bodies
-come back as text. Failures raise GeneratedApiError (carries the HTTP status for the shared error envelope).
+was not processed); 5xx and network errors are retried for plain GETs only. A change (non-GET or
+side_effect) is sent once; 3xx, 5xx, empty or non-JSON 2xx and network errors raise (outcome unknown).
+Non-JSON bodies of plain GETs come back as text. Secret path segments are never put in errors. Failures raise GeneratedApiError (carries the HTTP status for the shared error envelope).
 """
 import asyncio
 import json
+import urllib.parse
 import re
 
 import httpx
+
+from digitalocean_mcp import telemetry  # noqa: F401  (quiets the httpx request log, which carries full URLs)
 
 MAX_RETRIES = 4
 MAX_WAIT_SECONDS = 30.0
@@ -26,6 +30,25 @@ class GeneratedApiError(Exception):
         self.status_code = status_code
 
 
+# Path segments that are secrets themselves (not ids): the value after these segments.
+_SECRET_SEGMENTS = ("secrets",)
+
+
+def mask_path(path: str) -> str:
+    """The path with secret-valued segments replaced by ***, safe to log or put in an error."""
+    parts = path.split("?", 1)[0].split("/")
+    for i, seg in enumerate(parts[:-1]):
+        if seg in _SECRET_SEGMENTS and parts[i + 1]:
+            parts[i + 1] = "***"
+    return "/".join(parts)
+
+
+def _secret_values(path: str) -> list[str]:
+    parts = path.split("?", 1)[0].split("/")
+    raw = [parts[i + 1] for i, seg in enumerate(parts[:-1]) if seg in _SECRET_SEGMENTS and parts[i + 1]]
+    return raw + [u for u in (urllib.parse.unquote(v) for v in raw) if u not in raw]
+
+
 def _backoff(attempt: int) -> float:
     return min(2.0 ** (attempt - 1), MAX_WAIT_SECONDS)
 
@@ -40,7 +63,14 @@ def _retry_after(response: httpx.Response) -> float | None:
         return None
 
 
-def _message(response: httpx.Response) -> str:
+def _message(response: httpx.Response, secrets: list[str] | None = None) -> str:
+    text = _raw_message(response)
+    for value in secrets or []:
+        text = text.replace(value, "***")
+    return text[:500]
+
+
+def _raw_message(response: httpx.Response) -> str:
     try:
         body = response.json()
     except ValueError:
@@ -84,10 +114,12 @@ class GeneratedClient:
         call_headers = {"Accept": "application/json", **(headers or {}), "Authorization": f"Bearer {self._token}"}
         if content is not None and content_type:
             call_headers["Content-Type"] = content_type
+        change = method.upper() != "GET" or bool(_unused.get("side_effect"))
+        secrets = _secret_values(path)
         files = {str(k): (None, v if isinstance(v, str) else json.dumps(v)) for k, v in multipart_body.items()} if multipart_body else None
         timeout = httpx.Timeout(connect=5.0, read=60.0, write=30.0, pool=30.0)
         base = _base_for(path, self._base_url)
-        async with httpx.AsyncClient(base_url=base, timeout=timeout, transport=self._transport) as client:
+        async with httpx.AsyncClient(base_url=base, timeout=timeout, follow_redirects=False, transport=self._transport) as client:
             attempt = 0
             while True:
                 attempt += 1
@@ -96,22 +128,32 @@ class GeneratedClient:
                         method, path, params={k: v for k, v in (params or {}).items() if v is not None} or None,
                         json=json_body, data=form_body or None, files=files, content=content, headers=call_headers,
                     )
-                except (httpx.ConnectError, httpx.ReadTimeout, httpx.ConnectTimeout):
-                    if method == "GET" and attempt <= MAX_RETRIES:
+                except httpx.HTTPError as exc:
+                    # A change is never resent: the caller maps the error to "result unknown".
+                    retryable = isinstance(exc, (httpx.ConnectError, httpx.ReadTimeout, httpx.ConnectTimeout))
+                    if not change and method == "GET" and retryable and attempt <= MAX_RETRIES:
                         await asyncio.sleep(_backoff(attempt))
                         continue
                     raise
                 status = response.status_code
-                if status < 400:
-                    if status == 204 or not response.content:
+                if status < 300:
+                    if status == 204:
+                        return None
+                    if not response.content:
+                        if change:
+                            raise GeneratedApiError(status, "The API answered with an empty body.")
                         return None
                     try:
                         return response.json()
                     except ValueError:
+                        if change:
+                            raise GeneratedApiError(status, "The API answered with a body that is not JSON.") from None
                         return response.text[:20000]
-                retry = status == 429 or (method == "GET" and status >= 500)
+                if status < 400:  # redirects are never followed
+                    raise GeneratedApiError(status, f"The API answered with a redirect (HTTP {status}).")
+                retry = status == 429 or (not change and status >= 500)
                 if retry and attempt <= MAX_RETRIES:
                     delay = _retry_after(response)
                     await asyncio.sleep(delay if delay is not None else _backoff(attempt))
                     continue
-                raise GeneratedApiError(status, _message(response))
+                raise GeneratedApiError(status, _message(response, secrets))

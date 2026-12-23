@@ -133,9 +133,9 @@ def build_fastmcp(check_grant=None) -> FastMCP:
     networking_load_balancers.register(mcp)
     # Spec-generated tools (all of the public API v2): not registered at all unless a check_grant
     # callable is supplied (default off); every one of them requires an explicit grant.
-    from digitalocean_mcp.tools import generated
+    from digitalocean_mcp.tools import generated, generated_notes
 
-    generated.register(mcp, _generated_client, check_grant=check_grant)
+    generated.register(mcp, _generated_client, check_grant=check_grant, shape=generated_notes.shape)
     return mcp
 
 

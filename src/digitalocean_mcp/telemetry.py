@@ -20,6 +20,10 @@ from typing import Any
 
 logger = logging.getLogger("digitalocean_mcp")
 
+# httpx / httpcore log every request URL at INFO/DEBUG; a URL can hold a secret path value, so keep them quiet.
+for _name in ("httpx", "httpcore"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
+
 _request_id: ContextVar[str | None] = ContextVar("digitalocean_mcp_request_id", default=None)
 
 

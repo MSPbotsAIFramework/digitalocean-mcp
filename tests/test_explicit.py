@@ -84,7 +84,7 @@ def test_listed_only_with_the_header(rpc):
     original = {t.name for t in asyncio.run(build_fastmcp().list_tools())}
     assert set(plain) == original  # without the header: exactly the tools there were before
     new = set(opened) - set(plain)
-    assert new == set(_served("read")) and new
+    assert new == {op["name"] for op in OPS} and len(new) == 837  # all four classes, each behind the header
     assert all(opened[n]["_meta"][explicit.MARK] is True for n in new)
     assert {n: opened[n] for n in plain} == plain
     assert set(tools(rpc("tools/list"))) == set(plain)
@@ -105,14 +105,39 @@ def test_a_new_tool_runs_with_the_header(rpc):
 
 
 @pytest.mark.parametrize("cls", ["write", "high_risk", "restricted_read"])
-def test_the_header_does_not_open_writes_or_restricted_reads(rpc, cls):
+def test_changes_and_restricted_reads_are_served_but_only_with_the_header(rpc, cls):
     names = _served(cls)
-    if not names:
-        pytest.skip(f"no {cls} operations in this vendor")
-    assert not set(names) & set(tools(rpc("tools/list", headers=OPEN)))
-    for name in names:
-        assert rpc("tools/call", {"name": name, "arguments": {"confirm": True}}, OPEN)["isError"]
+    assert names
+    plain = tools(rpc("tools/list"))
+    opened = tools(rpc("tools/list", headers=OPEN))
+    assert not set(names) & set(plain)
+    assert set(names) <= set(opened)
+    assert all(opened[n]["_meta"][explicit.MARK] is True for n in names)
+    for name in names[:5]:  # without the header the tool answers like one that does not exist
+        refused = rpc("tools/call", {"name": name, "arguments": {}})
+        assert refused["isError"] and "Unknown tool" in refused["content"][0]["text"]
     assert not rpc.sent
+
+
+def test_a_change_runs_with_the_header_and_has_no_confirm_parameter(rpc):
+    op = next(o for o in OPS if o["cls"] == "write" and o["method"] == "POST")
+    assert "confirm" not in tools(rpc("tools/list", headers=OPEN))[op["name"]]["inputSchema"].get("properties", {})
+    args = _args(op)
+    if op["body"] and op["body"]["req"]:
+        args["body"] = {"k": "v"}
+    result = rpc("tools/call", {"name": op["name"], "arguments": args}, OPEN)
+    assert not result.get("isError"), result
+    assert len(rpc.sent) == 1
+
+
+def test_a_secret_tool_is_listed_only_with_the_header_and_leads_with_its_warning(rpc):
+    from digitalocean_mcp.tools.generated_notes import SECRET_TOOLS
+
+    opened = tools(rpc("tools/list", headers=OPEN))
+    plain = tools(rpc("tools/list"))
+    for name in SECRET_TOOLS:
+        assert name in opened and name not in plain
+        assert opened[name]["description"].startswith("Returns a password / secret in plain text.")
 
 
 def test_production_entry_passes_the_gate(monkeypatch):
