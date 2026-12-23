@@ -8,6 +8,7 @@ import uvicorn
 
 from digitalocean_mcp.server import build_app
 from digitalocean_mcp.settings import get_settings
+from digitalocean_mcp.tools import explicit
 
 
 def main() -> None:
@@ -17,7 +18,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     settings = get_settings()
-    app = build_app(settings)
+    app = build_app(settings, check_grant=explicit.opened)
     uvicorn.run(app, host=settings.mcp_http_host, port=settings.mcp_http_port)
 
 
